@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="./">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>Usage &amp; Startup &#8212; lit_assistant  documentation</title>
+    <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=5ecbeea2" />
+    <link rel="stylesheet" type="text/css" href="_static/basic.css?v=b08954a9" />
+    <link rel="stylesheet" type="text/css" href="_static/alabaster.css?v=27fed22d" />
+    <script src="_static/documentation_options.js?v=5929fcd5"></script>
+    <script src="_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="API Reference" href="api.html" />
+    <link rel="prev" title="Lit Assistant Documentation" href="index.html" />
+   
+  <link rel="stylesheet" href="_static/custom.css" type="text/css" />
+  
+
+  
+  
+
+  </head><body>
+  
+
+    <div class="document">
+      <div class="documentwrapper">
+        <div class="bodywrapper">
+          
+
+          <div class="body" role="main">
+            
+  <section id="usage-startup">
+<h1>Usage &amp; Startup<a class="headerlink" href="#usage-startup" title="Link to this heading">¶</a></h1>
+<section id="programmatic-startup">
+<h2>Programmatic Startup<a class="headerlink" href="#programmatic-startup" title="Link to this heading">¶</a></h2>
+<p>Use <code class="docutils literal notranslate"><span class="pre">initialize_app()</span></code> to build indices and optionally initialize an LLM client.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">lit_assistant.startup</span><span class="w"> </span><span class="kn">import</span> <span class="n">initialize_app</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lit_assistant.rag</span><span class="w"> </span><span class="kn">import</span> <span class="n">rag_answer</span>
+
+<span class="n">retriever</span><span class="p">,</span> <span class="n">llm</span> <span class="o">=</span> <span class="n">initialize_app</span><span class="p">(</span>
+    <span class="n">papers_dir</span><span class="o">=</span><span class="s2">&quot;data/papers&quot;</span><span class="p">,</span>
+    <span class="n">embed_model</span><span class="o">=</span><span class="s2">&quot;sentence-transformers/all-MiniLM-L6-v2&quot;</span><span class="p">,</span>  <span class="c1"># optional</span>
+<span class="p">)</span>
+
+<span class="k">if</span> <span class="n">llm</span><span class="p">:</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">rag_answer</span><span class="p">(</span><span class="s2">&quot;What does paper X conclude?&quot;</span><span class="p">,</span> <span class="n">retriever</span><span class="p">,</span> <span class="n">llm</span><span class="p">,</span> <span class="n">top_k</span><span class="o">=</span><span class="mi">5</span><span class="p">))</span>
+</pre></div>
+</div>
+</section>
+<section id="configuration">
+<h2>Configuration<a class="headerlink" href="#configuration" title="Link to this heading">¶</a></h2>
+<p>Environment variables used by startup:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">LIT_PAPERS_DIR</span></code>: Default papers directory (falls back to <code class="docutils literal notranslate"><span class="pre">data/papers</span></code>).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">LIT_EMBED_MODEL</span></code>: Default sentence-transformers model name for embeddings.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">LIT_VECTOR_STORE_PATH</span></code>: Optional path to save the vector store.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">OPENAI_API_KEY</span></code>: API key used to create the LLM client.</p></li>
+</ul>
+</section>
+<section id="cli">
+<h2>CLI<a class="headerlink" href="#cli" title="Link to this heading">¶</a></h2>
+<p>Run the CLI via the package entrypoint:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>lit_assistant<span class="w"> </span>build<span class="w"> </span>--dir<span class="w"> </span>data/papers<span class="w"> </span>--embed-model<span class="w"> </span>sentence-transformers/all-MiniLM-L6-v2
+python<span class="w"> </span>-m<span class="w"> </span>lit_assistant<span class="w"> </span>query<span class="w"> </span>--mode<span class="w"> </span>rag<span class="w"> </span>--k<span class="w"> </span><span class="m">5</span><span class="w"> </span><span class="s2">&quot;your question&quot;</span>
+</pre></div>
+</div>
+</section>
+</section>
+
+
+          </div>
+          
+        </div>
+      </div>
+      <div class="sphinxsidebar" role="navigation" aria-label="Main">
+        <div class="sphinxsidebarwrapper">
+<h1 class="logo"><a href="index.html">lit_assistant</a></h1>
+
+
+
+
+
+
+
+
+
+<search id="searchbox" style="display: none" role="search">
+    <div class="searchformwrapper">
+    <form class="search" action="search.html" method="get">
+      <input type="text" name="q" aria-labelledby="searchlabel" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Search"/>
+      <input type="submit" value="Go" />
+    </form>
+    </div>
+</search>
+<script>document.getElementById('searchbox').style.display = "block"</script><h3>Navigation</h3>
+<p class="caption" role="heading"><span class="caption-text">Contents</span></p>
+<ul class="current">
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Usage &amp; Startup</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#programmatic-startup">Programmatic Startup</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#cli">CLI</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">API Reference</a></li>
+</ul>
+
+<div class="relations">
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="index.html">Documentation overview</a><ul>
+      <li>Previous: <a href="index.html" title="previous chapter">Lit Assistant Documentation</a></li>
+      <li>Next: <a href="api.html" title="next chapter">API Reference</a></li>
+  </ul></li>
+</ul>
+</div>
+
+
+
+
+
+
+
+
+        </div>
+      </div>
+      <div class="clearer"></div>
+    </div>
+    <div class="footer">
+      &#169;.
+      
+      |
+      Powered by <a href="https://www.sphinx-doc.org/">Sphinx 9.1.0</a>
+      &amp; <a href="https://alabaster.readthedocs.io">Alabaster 1.0.0</a>
+      
+      |
+      <a href="_sources/usage.rst.txt"
+          rel="nofollow">Page source</a>
+    </div>
+
+    
+
+    
+  </body>
+</html>

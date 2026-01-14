@@ -1,0 +1,40 @@
+Usage & Startup
+===============
+
+Programmatic Startup
+--------------------
+
+Use ``initialize_app()`` to build indices and optionally initialize an LLM client.
+
+.. code-block:: python
+
+   from lit_assistant.startup import initialize_app
+   from lit_assistant.rag import rag_answer
+
+   retriever, llm = initialize_app(
+       papers_dir="data/papers",
+       embed_model="sentence-transformers/all-MiniLM-L6-v2",  # optional
+   )
+
+   if llm:
+       print(rag_answer("What does paper X conclude?", retriever, llm, top_k=5))
+
+Configuration
+-------------
+
+Environment variables used by startup:
+
+* ``LIT_PAPERS_DIR``: Default papers directory (falls back to ``data/papers``).
+* ``LIT_EMBED_MODEL``: Default sentence-transformers model name for embeddings.
+* ``LIT_VECTOR_STORE_PATH``: Optional path to save the vector store.
+* ``OPENAI_API_KEY``: API key used to create the LLM client.
+
+CLI
+---
+
+Run the CLI via the package entrypoint:
+
+.. code-block:: bash
+
+   python -m lit_assistant build --dir data/papers --embed-model sentence-transformers/all-MiniLM-L6-v2
+   python -m lit_assistant query --mode rag --k 5 "your question"

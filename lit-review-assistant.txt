@@ -1,0 +1,540 @@
+ingest.py
+```
+"""PDF ingestion utilities.
+
+Provide simple functions to load PDF files from a directory and extract
+their text into lightweight `Document` objects.
+
+Requires: pypdf (pip install pypdf)
+"""
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List
+
+try:
+    import pypdf
+except Exception:  # pragma: no cover - import-time hint
+    pypdf = None
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class Document:
+    """Lightweight document container for ingested files."""
+
+    id: str
+    path: str
+    metadata: Dict[str, object] = field(default_factory=dict)
+    text: str = ""
+
+
+def load_pdfs_from_dir(directory: str) -> List[Document]:
+    """Discover PDF files under `directory` and return Document objects.
+
+    The function recursively finds files with the `.pdf` extension.
+    It does not perform text extraction — use `parse_documents` or
+    `load_and_parse_pdfs` to fill `Document.text`.
+    """
+    root = Path(directory)
+    if not root.exists():
+        raise FileNotFoundError(f"Directory not found: {directory}")
+
+    docs: List[Document] = []
+    for p in sorted(root.rglob("*.pdf")):
+        docs.append(Document(id=str(p.name), path=str(p), metadata={"size": p.stat().st_size}))
+    return docs
+
+
+def _extract_text_from_pdf(path: str) -> str:
+    """Extract text from a single PDF file using `pypdf`.
+
+    Returns empty string if no text found. Raises informative error if
+    `pypdf` is not installed.
+    """
+    if pypdf is None:
+        raise RuntimeError("pypdf is required for PDF text extraction. Install with `pip install pypdf`.")
+
+    text_parts: List[str] = []
+    with open(path, "rb") as fh:
+        reader = pypdf.PdfReader(fh)
+        for page in reader.pages:
+            try:
+                page_text = page.extract_text() or ""
+            except Exception:
+                page_text = ""
+            if page_text:
+                text_parts.append(page_text)
+
+    return "\n\n".join(text_parts)
+
+
+def parse_documents(docs: List[Document]) -> List[Document]:
+    """Populate `Document.text` for each Document in `docs`.
+
+    Returns the same list for convenience.
+    """
+    for doc in docs:
+        try:
+            doc.text = _extract_text_from_pdf(doc.path)
+            doc.metadata.setdefault("parsed", True)
+        except Exception as e:
+            logger.exception("Failed to extract text from %s: %s", doc.path, e)
+            doc.metadata.setdefault("parsed", False)
+            doc.metadata.setdefault("error", str(e))
+    return docs
+
+
+def load_and_parse_pdfs(directory: str) -> List[Document]:
+    """Convenience helper: discover PDFs and extract their text.
+
+    Example:
+        docs = load_and_parse_pdfs("data/papers")
+    """
+    docs = load_pdfs_from_dir(directory)
+    return parse_documents(docs)
+
+
+def split_text_into_chunks(text: str, chunk_size: int = 1000, chunk_overlap: int = 200) -> List[str]:
+    """Split `text` into chunks of up to `chunk_size` characters with `chunk_overlap`.
+
+    This is a simple character-based splitter that preserves overlap between
+    consecutive chunks. It is fast and predictable; for more advanced
+    splitting (sentence-aware, token-based) swap this implementation.
+    """
+    if not text:
+        return []
+
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be > 0")
+
+    if chunk_overlap < 0:
+        raise ValueError("chunk_overlap must be >= 0")
+
+    chunks: List[str] = []
+    text_len = len(text)
+    start = 0
+    while start < text_len:
+        end = min(start + chunk_size, text_len)
+        chunk = text[start:end]
+        chunks.append(chunk)
+        if end >= text_len:
+            break
+        # move start forward but preserve overlap
+        start = max(0, end - chunk_overlap)
+
+    return chunks
+
+
+def split_document(doc: Document, chunk_size: int = 1000, chunk_overlap: int = 200) -> List[Document]:
+    """Split a single `Document` into multiple chunk-Documents.
+
+    Each returned Document has `metadata['original_id']` and `metadata['chunk_index']`.
+    """
+    text = doc.text or ""
+    parts = split_text_into_chunks(text, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+    out: List[Document] = []
+    for i, part in enumerate(parts):
+        meta = dict(doc.metadata)
+        meta.update({"original_id": doc.id, "chunk_index": i, "chunk_length": len(part)})
+        chunk_id = f"{doc.id}__chunk{i}"
+        out.append(Document(id=chunk_id, path=doc.path, metadata=meta, text=part))
+    return out
+
+
+def split_documents(docs: List[Document], chunk_size: int = 1000, chunk_overlap: int = 200) -> List[Document]:
+    """Split a list of Documents into many smaller Documents (chunks).
+
+    Returns a flattened list of chunked Documents suitable for embedding and
+    indexing in a vector store.
+    """
+    out: List[Document] = []
+    for d in docs:
+        out.extend(split_document(d, chunk_size=chunk_size, chunk_overlap=chunk_overlap))
+    return out
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Load and parse PDFs into Document objects.")
+    parser.add_argument("directory", nargs="?", default=os.path.join(os.getcwd(), "data/papers"), help="Directory containing PDF files")
+    args = parser.parse_args()
+
+    logging.basicConfig(level=logging.INFO)
+    docs = load_and_parse_pdfs(args.directory)
+    print(f"Found {len(docs)} PDFs in {args.directory}")
+    for d in docs:
+        print("-", d.id, "parsed=" , d.metadata.get("parsed"))
+        print((d.text or "(no text)")[:400])
+```
+
+index.py
+```
+"""Simple indexing utilities: embed document chunks and store vectors.
+
+This module provides a lightweight, dependency-light in-memory vector
+store and helpers to embed `Document` objects produced by
+`lit_assistant.ingest` and perform nearest-neighbor search using cosine
+similarity.
+
+Design choices:
+- Embedding function is pluggable: pass any callable `embed_fn(texts) -> List[List[float]]`.
+- If `sentence_transformers` is installed, a convenience `get_default_embed_fn`
+  will return a ready-to-use embedder.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import sqrt
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+import json
+
+try:
+    from sentence_transformers import SentenceTransformer  # type: ignore
+except Exception:  # pragma: no cover - optional import
+    SentenceTransformer = None  # type: ignore
+
+Vector = Sequence[float]
+
+
+def _dot(a: Vector, b: Vector) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _norm(a: Vector) -> float:
+    return sqrt(sum(x * x for x in a))
+
+
+def _l2_normalize(v: Sequence[float]) -> List[float]:
+    n = _norm(v)
+    if n == 0:
+        return [0.0 for _ in v]
+    return [x / n for x in v]
+
+
+# def cosine_similarity(a: Vector, b: Vector) -> float:
+#     na = _norm(a)
+#     nb = _norm(b)
+#     if na == 0 or nb == 0:
+#         return 0.0
+#     return _dot(a, b) / (na * nb)
+
+
+@dataclass
+class IndexedItem:
+    id: str
+    vector: List[float]
+    metadata: Dict[str, Any]
+    text: str
+
+
+class InMemoryVectorStore:
+    """Very small in-memory vector store for demonstration and testing.
+
+    - Use `add()` / `add_batch()` to insert items.
+    - Use `search()` to retrieve top-k items by cosine similarity.
+    """
+
+    def __init__(self) -> None:
+        self._items: List[IndexedItem] = []
+
+    def add(self, id: str, vector: Sequence[float], metadata: Optional[Dict[str, Any]] = None, text: str = "") -> None:
+        vec = _l2_normalize(vector)
+        self._items.append(IndexedItem(id=id, vector=vec, metadata=metadata or {}, text=text))
+
+    def add_batch(self, items: Sequence[IndexedItem]) -> None:
+        self._items.extend(items)
+
+    def all_items(self) -> List[IndexedItem]:
+        return list(self._items)
+
+    # def search(self, query_vector: Sequence[float], top_k: int = 5) -> List[Tuple[IndexedItem, float]]:
+    #     scores: List[Tuple[IndexedItem, float]] = []
+    #     for it in self._items:
+    #         sim = cosine_similarity(query_vector, it.vector)
+    #         scores.append((it, sim))
+    #     scores.sort(key=lambda x: x[1], reverse=True)
+    #     return scores[:top_k]
+    
+    def search(self, query_vector: Sequence[float], top_k: int = 5):
+        normalized_query_vector = _l2_normalize(query_vector)
+        scores = [(item, _dot(normalized_query_vector, item.vector)) for item in self._items]  # dot == cosine now
+        scores.sort(key=lambda x: x[1], reverse=True)
+        return scores[:top_k]
+
+
+    def save(self, path: str) -> None:
+        with open(path, "w", encoding="utf-8") as f:
+            for it in self._items:
+                f.write(json.dumps({
+                    "id": it.id,
+                    "vector": it.vector,
+                    "metadata": it.metadata,
+                    "text": it.text,
+                }) + "\n")
+
+    @classmethod
+    def load(cls, path: str) -> "InMemoryVectorStore":
+        store = cls()
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                obj = json.loads(line)
+                store.add(obj["id"], obj["vector"], obj.get("metadata"), obj.get("text", ""))
+        return store
+
+
+
+
+def get_default_embed_fn(model_name: str = "all-MiniLM-L6-v2") -> Callable[[Sequence[str]], List[List[float]]]:
+    """Return a sentence-transformers embedding function if available.
+
+    The returned function accepts a sequence of texts and returns a list
+    of vectors. Raises RuntimeError if `sentence_transformers` is not
+    installed.
+    """
+    if SentenceTransformer is None:
+        raise RuntimeError("sentence_transformers is not installed. Install with `pip install sentence-transformers` or provide your own embed_fn.")
+
+    model = SentenceTransformer(model_name)
+
+    # def embed_fn(texts: Sequence[str]) -> List[List[float]]:
+        # return [list(v) for v in model.encode(list(texts), convert_to_numpy=False)]
+
+    def embed_fn(texts: Sequence[str]) -> List[List[float]]:
+        vecs = model.encode(
+            list(texts),
+            convert_to_numpy=True,
+            normalize_embeddings=True,   # <-- big win
+        )
+        return [list(v) for v in vecs]
+
+    return embed_fn
+
+
+def embed_documents(doc_texts: Sequence[str], embed_fn: Callable[[Sequence[str]], List[List[float]]]) -> List[List[float]]:
+    """Embed a sequence of document texts using `embed_fn`.
+
+    This tiny wrapper keeps the higher-level code clear and testable.
+    """
+    return embed_fn(doc_texts)
+
+
+def index_documents(docs: Sequence[Any], embed_fn: Callable[[Sequence[str]], List[List[float]]], store: Optional[InMemoryVectorStore] = None, id_fn: Optional[Callable[[Any, int], str]] = None) -> InMemoryVectorStore:
+    """Embed and index a sequence of objects that have a `.text` attribute.
+
+    - `docs`: sequence of objects with `.text`, `.id` (optional)
+    - `embed_fn`: callable that maps list[str] -> list[list[float]]
+    - `store`: optional store to insert into (new one created if None)
+    - `id_fn`: optional function (doc, idx) -> id string
+    """
+    if store is None:
+        store = InMemoryVectorStore()
+
+    texts = [getattr(d, "text", "") for d in docs]
+    vectors = embed_documents(texts, embed_fn)
+
+    for i, (d, vec) in enumerate(zip(docs, vectors)):
+        if id_fn:
+            id_ = id_fn(d, i)
+        else:
+            id_ = getattr(d, "id", f"doc_{i}")
+        store.add(id_, vec, metadata=getattr(d, "metadata", {}), text=getattr(d, "text", ""))
+
+    return store
+
+
+def query_index(query: str, embed_fn: Callable[[Sequence[str]], List[List[float]]], store: InMemoryVectorStore, top_k: int = 5) -> List[Tuple[IndexedItem, float]]:
+    """Embed `query` and return top-k matching indexed items with scores."""
+    qvec = embed_documents([query], embed_fn)[0]
+    return store.search(qvec, top_k=top_k)
+
+```
+
+retrieve.py
+```
+"""Retrieval helpers: TF-IDF and vector (semantic) retrieval.
+
+Expose a simple, consistent output type `RetrievedChunk` and a
+`Retriever` class that supports `mode="tfidf"` and `mode="vector"`.
+
+Usage:
+  r = Retriever(docs, embed_fn=..., store=...)  # build indexes
+  results = r.retrieve("query text", mode="tfidf", top_k=5)
+
+Also provide `init_retriever(...)` and `retrieve(...)` convenience
+wrappers that use a module-level default retriever.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Sequence
+
+from .ingest import Document
+from .index import InMemoryVectorStore, IndexedItem, index_documents
+
+try:
+    from sklearn.feature_extraction.text import TfidfVectorizer
+except Exception:  # pragma: no cover - helpful error message at runtime
+    TfidfVectorizer = None  # type: ignore
+
+
+@dataclass
+class RetrievedChunk:
+    chunk_id: str
+    score: float
+    text: str
+    metadata: Dict[str, object]
+    retriever: str  # "tfidf" or "vector"
+
+
+class TFIDFRetriever:
+    def __init__(self, docs: Sequence[Document]):
+        if TfidfVectorizer is None:
+            raise RuntimeError("scikit-learn is required for TF-IDF retrieval. Install with `pip install scikit-learn`.")
+
+        self.chunks: List[Document] = list(docs)
+        texts = [getattr(d, "text", "") for d in self.chunks]
+        self.vectorizer = TfidfVectorizer()
+        # doc_matrix shape: (n_docs, n_features)
+        self.doc_matrix = self.vectorizer.fit_transform(texts)
+
+    def query(self, query: str, top_k: int = 5) -> List[RetrievedChunk]:
+        q = self.vectorizer.transform([query])
+        # dot product works as similarity when vectors are normalized
+        scores = (self.doc_matrix @ q.T).toarray().ravel()
+        if len(scores) == 0:
+            return []
+        import numpy as np
+
+        idx = np.argsort(scores)[-top_k:][::-1]
+        out: List[RetrievedChunk] = []
+        for i in idx:
+            if scores[i] <= 0:
+                # skip non-positive matches
+                continue
+            d = self.chunks[i]
+            out.append(RetrievedChunk(chunk_id=d.id, score=float(scores[i]), text=d.text or "", metadata=d.metadata, retriever="tfidf"))
+        return out
+
+
+class VectorRetriever:
+    def __init__(self, store: InMemoryVectorStore, embed_fn: Callable[[Sequence[str]], List[List[float]]]):
+        self.store = store
+        self.embed_fn = embed_fn
+
+    def query(self, query: str, top_k: int = 5) -> List[RetrievedChunk]:
+        qvec = self.embed_fn([query])[0]
+        results = self.store.search(qvec, top_k=top_k)
+        out: List[RetrievedChunk] = []
+        for item, score in results:
+            # item is IndexedItem
+            out.append(RetrievedChunk(chunk_id=item.id, score=float(score), text=item.text or "", metadata=item.metadata or {}, retriever="vector"))
+        return out
+
+
+class Retriever:
+    """High-level retriever holding both TF-IDF and vector indices.
+
+    Build with a list of `Document` objects. Provide an `embed_fn` and/or
+    `store` to enable vector retrieval; TF-IDF is always available (if
+    scikit-learn is installed).
+    """
+
+    def __init__(self, docs: Sequence[Document], embed_fn: Optional[Callable[[Sequence[str]], List[List[float]]]] = None, store: Optional[InMemoryVectorStore] = None):
+        self.docs = list(docs)
+        # TF-IDF
+        self.tfidf = TFIDFRetriever(self.docs)
+
+        # Vector: either use provided store or build one if embed_fn is present
+        self.embed_fn = embed_fn
+        if store is not None:
+            self.store = store
+        elif embed_fn is not None:
+            # build an in-memory store from docs using the embed_fn
+            self.store = InMemoryVectorStore()
+            index_documents(self.docs, embed_fn, store=self.store)
+        else:
+            self.store = None
+
+        self.vector_retriever = VectorRetriever(self.store, self.embed_fn) if (self.store is not None and self.embed_fn is not None) else None
+
+    def retrieve(self, query: str, mode: str = "tfidf", top_k: int = 5) -> List[RetrievedChunk]:
+        if mode == "tfidf":
+            return self.tfidf.query(query, top_k=top_k)
+        if mode == "vector":
+            if self.vector_retriever is None:
+                raise RuntimeError("Vector retriever not initialized: provide `embed_fn` and/or `store` when constructing Retriever.")
+            return self.vector_retriever.query(query, top_k=top_k)
+        raise ValueError(f"Unknown mode: {mode}")
+
+
+# Module-level default retriever (optional): initialize via `init_retriever()`
+_DEFAULT_RETRIEVER: Optional[Retriever] = None
+
+
+def init_retriever(docs: Sequence[Document], embed_fn: Optional[Callable[[Sequence[str]], List[List[float]]]] = None, store: Optional[InMemoryVectorStore] = None) -> None:
+    """Initialize the module-level default retriever used by `retrieve()`.
+
+    Call this once at application startup with your chunks, and optionally
+    an `embed_fn` and/or `store` for vector retrieval.
+    """
+    global _DEFAULT_RETRIEVER
+    _DEFAULT_RETRIEVER = Retriever(docs, embed_fn=embed_fn, store=store)
+
+
+def retrieve(query: str, mode: str = "tfidf", top_k: int = 5) -> List[RetrievedChunk]:
+    """Convenience wrapper using the default retriever.
+
+    Raises RuntimeError if `init_retriever()` has not been called.
+    """
+    if _DEFAULT_RETRIEVER is None:
+        raise RuntimeError("Default retriever not initialized. Call init_retriever(docs, ...) first.")
+    return _DEFAULT_RETRIEVER.retrieve(query, mode=mode, top_k=top_k)
+
+```
+
+1.	add_batch() bypasses normalization
+  •	Right now, add_batch() does extend(items) directly.
+  •	If those items weren’t normalized, your search quality breaks.
+  •	Fix: either normalize inside add_batch() or remove it to avoid accidental misuse.
+2.	_dot() uses zip(a,b) (silent mismatch risk)
+  •	If vector lengths differ, it silently ignores extras.
+  •	For embeddings, lengths must match. Add an assert:
+    o	if len(a) != len(b): raise ValueError(...)
+3.	You normalize twice (minor)
+  •	model.encode(... normalize_embeddings=True) already returns unit vectors.
+  •	Then store.add() normalizes again. That’s harmless, just redundant.
+4.	load() normalizes again (also harmless)
+  •	You call store.add() in load(), which normalizes loaded vectors again.
+  •	Fine—just redundant.
+
+1.	Document IDs can collide
+  •	You set doc.id = p.name (filename only). If you have two PDFs with the same name in different folders, they collide.
+  •	Fix: use relative path or a hash.
+    o	Example: id=str(p.relative_to(root)) or id=hash(path).
+2.	Chunks are character-based
+  •	Works, but can cut sentences in awkward places and hurt retrieval quality.
+  •	Under tight deadlines, it’s acceptable — but for better results, at least:
+    o	strip extra whitespace per chunk
+    o	avoid tiny chunks at the end
+3.	No page numbers
+  •	For “research-ish” citations, it’s nice to cite page numbers.
+  •	pypdf extraction is page-by-page already; you could store page_index ranges per chunk (optional, but helpful later).
+
+1.	TF-IDF defaults are “okay” but weak for PDFs
+  •	TfidfVectorizer() defaults can be noisy on research text.
+  •	Quick improvements (still simple):
+    o	stop_words="english"
+    o	ngram_range=(1,2)
+    o	maybe max_features=50000
+2.	You mention “dot works when vectors are normalized”
+  •	In sklearn TF-IDF, vectors are L2-normalized by default (norm='l2'), so dot similarity is reasonable.
+3.	Missing one thing for evaluation (easy fix)
+  •	Your eval wants “expected paper IDs”.
+  •	You already have metadata["original_id"] from chunking — perfect.
+  •	Just make sure every chunk has it (your split_document does).
