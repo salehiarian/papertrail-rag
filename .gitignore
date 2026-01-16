@@ -36,37 +36,44 @@ env/
 ehthumbs.db
 Thumbs.db
 
-# Project specific
+# Data & Models (Large files excluded, keep code only)
 data/papers/
 *.pdf
 *.jsonl
 vector_store.jsonl
+results/
+demos/papers/
+demos/outputs/
+
+# Generated & Cache Files
 all-code.txt
 archive*.txt
-arvhice.txt
-
-# Environment variables
-.env
-.env.local
-
-# Testing
 .pytest_cache/
 .coverage
 htmlcov/
 .tox/
 .hypothesis/
-
-# Jupyter
 .ipynb_checkpoints/
 *.ipynb
 
-# Logs
+# Build Artifacts
+docs/_build/
+
+# Placeholder Files
+demos/*.md
+
+# Deployment Instructions (Personal)
+DEPLOY.md
+
+# Logs & Temporary Files
 *.log
 logs/
-
-# Temporary files
 *.tmp
 *.bak
-*.swp
 temp/
 tmp/
+
+# Environment
+.env
+.env.local
+.env.*.local

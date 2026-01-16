@@ -73,11 +73,12 @@ print(f"Avg latency: {agg['avg_latency_s']:.2f}s")
 
 ## Test Results
 
-```
-47 passed in 7.40s
-├── 36 existing tests (unchanged)
-└── 11 new eval tests (all green)
-```
+All evaluation tests pass successfully:
+
+- 36 existing tests (unchanged)
+- 11 new eval tests (all passing)
+
+Run tests with: `pytest tests/test_eval.py -v`
 
 ## "Lab Vibe" Impact
 
